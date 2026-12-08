@@ -2,9 +2,10 @@
 
 import { createServer } from "node:http";
 import { execSync, execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const MAX_BUFFER = 10 * 1024 * 1024;
@@ -17,8 +18,17 @@ function assertSafeRef(ref) {
   }
 }
 
-const baseRef = process.argv[2] || "root";
-if (baseRef !== "root" && baseRef !== "empty") {
+// `linemark [base]` reviews the working tree against one base.
+// `linemark ref0 ref1 ... refN` reviews a stack of branches: one tab per ref0..ref1, ref1..ref2, ...
+const args = process.argv.slice(2);
+const stackRefs = args.length >= 2 ? args : null;
+const baseRef = args[0] || "root";
+if (stackRefs) {
+  for (const ref of stackRefs) {
+    assertSafeRef(ref);
+    if (ref.startsWith("-")) throw new Error(`Invalid git ref: ${ref}`);
+  }
+} else if (baseRef !== "root" && baseRef !== "empty") {
   assertSafeRef(baseRef);
 }
 
@@ -82,22 +92,71 @@ function resolveBootstrap() {
   return { cwd, baseRef, resolvedRef, mergeBase, headRef, branchName, hasWorktreeChanges };
 }
 
+function resolveCommit(ref, execOpts) {
+  for (const name of [ref, `origin/${ref}`]) {
+    try {
+      const commit = execFileSync("git", ["rev-parse", "--verify", `${name}^{commit}`], {
+        ...execOpts,
+        stdio: ["pipe", "pipe", "pipe"],
+      }).trim();
+      return { name, commit };
+    } catch {}
+  }
+  throw new Error(`ref '${ref}' (and 'origin/${ref}') not found`);
+}
+
+// One tab of a stack review: committed changes of `head` since its merge-base with `base`
+function resolveStackBootstrap(cwd, base, head) {
+  const execOpts = { cwd, encoding: "utf8", maxBuffer: MAX_BUFFER };
+  const b = resolveCommit(base, execOpts);
+  const h = resolveCommit(head, execOpts);
+  const mergeBase = execFileSync("git", ["merge-base", b.commit, h.commit], execOpts).trim();
+  process.stderr.write(`Tab ${b.name}..${h.name} (merge-base: ${mergeBase.slice(0, 8)})\n`);
+  return {
+    cwd,
+    baseRef: base,
+    resolvedRef: b.name,
+    mergeBase,
+    headRef: h.commit.slice(0, 7),
+    headCommit: h.commit,
+    branchName: h.name,
+    hasWorktreeChanges: false,
+    tabTitle: head,
+  };
+}
+
+// "New" side of a file: the working tree, or the head commit in stack mode
+function readHeadFile(bootstrap, file, encoding = "utf8") {
+  if (bootstrap.headCommit) {
+    return execFileSync("git", ["show", `${bootstrap.headCommit}:${file}`], {
+      cwd: bootstrap.cwd,
+      encoding: encoding || "buffer",
+      maxBuffer: MAX_BUFFER,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+  }
+  const filePath = safePath(bootstrap.cwd, file);
+  if (!filePath) throw new Error("Invalid path");
+  return readFileSync(filePath, encoding);
+}
+
 function getDiff(bootstrap, commitHash) {
-  const { cwd, mergeBase } = bootstrap;
+  const { cwd, mergeBase, headCommit } = bootstrap;
   const execOpts = { cwd, encoding: "utf8", maxBuffer: MAX_BUFFER };
 
   let patch = "";
 
-  const includeUntracked = commitHash === "working" || commitHash === "all" || !commitHash;
+  const includeUntracked =
+    !headCommit && (commitHash === "working" || commitHash === "all" || !commitHash);
 
-  if (commitHash === "working") {
+  if (commitHash === "working" && !headCommit) {
     // Working tree only: diff HEAD against working tree (staged + unstaged)
     try {
       patch = execSync("git diff HEAD", execOpts);
     } catch {
       // no tracked changes
     }
-  } else if (commitHash && commitHash !== "all") {
+  } else if (commitHash && commitHash !== "all" && commitHash !== "working") {
     assertSafeRef(commitHash);
     try {
       patch = execFileSync("git", ["diff", `${commitHash}~1`, commitHash], {
@@ -114,7 +173,8 @@ function getDiff(bootstrap, commitHash) {
   } else {
     // Full branch diff: merge base to working tree
     try {
-      patch = execFileSync("git", ["diff", mergeBase], execOpts);
+      const range = headCommit ? [mergeBase, headCommit] : [mergeBase];
+      patch = execFileSync("git", ["diff", ...range], execOpts);
     } catch {
       // no tracked changes
     }
@@ -144,12 +204,12 @@ function getDiff(bootstrap, commitHash) {
 }
 
 function getCommits(bootstrap) {
-  const { cwd, mergeBase } = bootstrap;
+  const { cwd, mergeBase, headCommit } = bootstrap;
   const execOpts = { cwd, encoding: "utf8", maxBuffer: MAX_BUFFER };
   try {
     const raw = execFileSync(
       "git",
-      ["log", "--format=%H%x00%h%x00%s%x00%an%x00%aI", `${mergeBase}..HEAD`],
+      ["log", "--format=%H%x00%h%x00%s%x00%an%x00%aI", `${mergeBase}..${headCommit || "HEAD"}`],
       execOpts,
     );
     return raw
@@ -171,10 +231,16 @@ function imgLines(images) {
 }
 
 function formatFeedback(data, diffData) {
-  const { annotations, generalComment, generalImages, approved, cancelled } = data;
+  const { annotations, generalComment, generalImages, approved, cancelled, skipped } = data;
+  const title = diffData.tabTitle
+    ? `## Code Review Feedback: ${diffData.tabTitle} (${diffData.baseRef}..${diffData.tabTitle})`
+    : "## Code Review Feedback";
 
   if (cancelled) {
-    return "## Code Review Feedback\n\nReview cancelled. No feedback provided.";
+    return `${title}\n\nReview cancelled. No feedback provided.`;
+  }
+  if (skipped) {
+    return `${title}\n\nNot reviewed. No feedback provided.`;
   }
 
   const baseLabel = `${diffData.resolvedRef}@${diffData.mergeBase.slice(0, 7)}`;
@@ -182,8 +248,8 @@ function formatFeedback(data, diffData) {
     ? `${diffData.branchName}@${diffData.headRef}`
     : diffData.headRef;
 
-  let md = "## Code Review Feedback\n";
-  md += `> Base: ${baseLabel} → Head: ${headLabel} (+ working tree)\n`;
+  let md = `${title}\n`;
+  md += `> Base: ${baseLabel} → Head: ${headLabel}${diffData.headCommit ? "" : " (+ working tree)"}\n`;
 
   if (approved) {
     md += "\nChanges approved.";
@@ -219,7 +285,8 @@ function formatFeedback(data, diffData) {
       md += imgLines(a.images);
     }
     for (const a of lineComments.sort((x, y) => (x.fromLine || x.line) - (y.fromLine || y.line))) {
-      const sideLabel = a.side === "left" ? ` (base: ${baseLabel})` : " (working tree)";
+      const newLabel = diffData.headCommit ? ` (head: ${headLabel})` : " (working tree)";
+      const sideLabel = a.side === "left" ? ` (base: ${baseLabel})` : newLabel;
       const lineRef =
         a.fromLine && a.toLine && a.fromLine !== a.toLine
           ? `Lines ${a.fromLine}-${a.toLine}${sideLabel}`
@@ -241,30 +308,133 @@ function formatFeedback(data, diffData) {
   return md;
 }
 
+// Every review is also written to <tmpdir>/linemark/, so feedback survives a
+// truncated stdout, a crashed agent, or a closed terminal.
+const SAVE_DIR = join(tmpdir(), "linemark");
+
+function savePrefix(cwd) {
+  const repo = basename(cwd).replace(/[^a-zA-Z0-9_.-]/g, "_") || "review";
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  return join(SAVE_DIR, `${repo}-${stamp}`);
+}
+
+function saveFiles(files) {
+  try {
+    mkdirSync(SAVE_DIR, { recursive: true, mode: 0o700 });
+    for (const [path, content] of files) {
+      writeFileSync(path, content, { mode: 0o600 });
+    }
+    return true;
+  } catch (err) {
+    process.stderr.write(`Warning: could not save feedback to ${SAVE_DIR}: ${err.message}\n`);
+    return false;
+  }
+}
+
+function isEmptyFeedback(data) {
+  return !data?.annotations?.length && !data?.generalComment && !data?.generalImages?.length;
+}
+
 async function main() {
-  const bootstrap = resolveBootstrap();
+  const cwd = process.cwd();
+  const bootstraps = stackRefs
+    ? stackRefs.slice(1).map((head, i) => resolveStackBootstrap(cwd, stackRefs[i], head))
+    : [resolveBootstrap()];
 
   // Check if there are any changes at all
-  const initialDiff = getDiff(bootstrap);
-  if (!initialDiff.patch) {
+  if (bootstraps.every((b) => !getDiff(b).patch)) {
     process.stderr.write("No changes to review.\n");
     process.exit(0);
   }
 
+  const toB64 = (value) => Buffer.from(JSON.stringify(value)).toString("base64");
   const htmlTemplate = readFileSync(join(__dirname, "index.html"), "utf8");
-  const bootstrapJson = JSON.stringify(bootstrap);
-  const b64 = Buffer.from(bootstrapJson).toString("base64");
-  const cachedHtml = htmlTemplate.replace(
-    "<!--__DIFF_DATA__-->",
-    `<script>window.__BOOTSTRAP__ = JSON.parse(atob("${b64}"));</script>`,
-  );
+  const launchPrefix = savePrefix(cwd);
+  const tabs = bootstraps.map((bootstrap, i) => ({
+    bootstrap,
+    html: htmlTemplate.replace(
+      "<!--__DIFF_DATA__-->",
+      `<script>window.__BOOTSTRAP__ = JSON.parse(atob("${toB64(bootstrap)}"));</script>`,
+    ),
+    prefix: stackRefs
+      ? `${launchPrefix}-${String(i + 1).padStart(2, "0")}-${bootstrap.tabTitle.replace(/[^a-zA-Z0-9_.-]/g, "_")}`
+      : launchPrefix,
+    done: false,
+  }));
+  const stackTemplate = stackRefs ? readFileSync(join(__dirname, "stack.html"), "utf8") : "";
+  // Built per request so a reload shows the tabs that were already sent
+  const stackHtml = () =>
+    stackTemplate.replace(
+      "<!--__STACK_DATA__-->",
+      `<script>window.__STACK__ = JSON.parse(atob("${toB64(
+        tabs.map(({ bootstrap: b, done }, i) => ({
+          url: `/t/${i}/`,
+          title: b.tabTitle,
+          base: b.baseRef,
+          done,
+        })),
+      )}"));</script>`,
+    );
 
-  let resolveFeedback;
-  const feedbackPromise = new Promise((resolve) => {
-    resolveFeedback = resolve;
+  let resolveAllDone;
+  const allDone = new Promise((resolve) => {
+    resolveAllDone = resolve;
   });
 
+  // Each tab's feedback goes to stdout (and the temp directory) as soon as it is
+  // submitted; the process exits once every tab is done.
+  let output = "";
+  function emitFeedback(tab, feedback) {
+    if (tab.done) return;
+    tab.done = true;
+    const markdown = formatFeedback(feedback, tab.bootstrap);
+    const chunk = (output ? "\n" : "") + markdown + "\n";
+    output += chunk;
+    const files = [
+      [`${tab.prefix}.json`, JSON.stringify(feedback, null, 2)],
+      [`${tab.prefix}.md`, markdown + "\n"],
+    ];
+    if (stackRefs) files.push([`${launchPrefix}.md`, output]);
+    if (saveFiles(files)) {
+      try {
+        rmSync(`${tab.prefix}.draft.json`, { force: true });
+        rmSync(`${tab.prefix}.draft.md`, { force: true });
+      } catch {}
+      const label = stackRefs ? ` for ${tab.bootstrap.tabTitle}` : "";
+      process.stderr.write(`Feedback${label} saved to ${tab.prefix}.md\n`);
+    }
+    process.stdout.write(chunk);
+    if (tabs.every((t) => t.done)) resolveAllDone();
+  }
+
   const server = createServer((req, res) => {
+    // Stack mode: tab n lives under /t/n/ (the UI uses relative URLs), / is the tab shell
+    let tab = stackRefs ? null : tabs[0];
+    const tabMatch = req.url?.match(/^\/t\/(\d+)(\/.*)?$/);
+    if (tabMatch && tabs[Number(tabMatch[1])]) {
+      if (!tabMatch[2]) {
+        res.writeHead(301, { Location: `/t/${tabMatch[1]}/` });
+        res.end();
+        return;
+      }
+      tab = tabs[Number(tabMatch[1])];
+      req.url = tabMatch[2];
+    } else if (
+      stackRefs &&
+      req.method === "GET" &&
+      (req.url === "/" || req.url === "/index.html")
+    ) {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(stackHtml());
+      return;
+    }
+    if (!tab) {
+      res.writeHead(404);
+      res.end("Not found");
+      return;
+    }
+    const { bootstrap, html: cachedHtml, prefix } = tab;
+
     if (req.method === "GET" && (req.url === "/" || req.url === "/index.html")) {
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
       res.end(cachedHtml);
@@ -297,14 +467,8 @@ async function main() {
         res.end(JSON.stringify({ error: "Invalid parameters" }));
         return;
       }
-      const filePath = safePath(bootstrap.cwd, file);
-      if (!filePath) {
-        res.writeHead(404, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ error: "File not found" }));
-        return;
-      }
       try {
-        const content = readFileSync(filePath, "utf8");
+        const content = readHeadFile(bootstrap, file);
         const allLines = content.split("\n");
         const lines = allLines.slice(start - 1, end);
         res.writeHead(200, { "Content-Type": "application/json" });
@@ -333,12 +497,9 @@ async function main() {
         });
       } catch {}
       let newContent = "";
-      const filePath = safePath(bootstrap.cwd, file);
-      if (filePath) {
-        try {
-          newContent = readFileSync(filePath, "utf8");
-        } catch {}
-      }
+      try {
+        newContent = readHeadFile(bootstrap, file);
+      } catch {}
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ old: oldContent, new: newContent }));
       return;
@@ -362,13 +523,7 @@ async function main() {
             maxBuffer: MAX_BUFFER,
           });
         } else {
-          const filePath = safePath(bootstrap.cwd, file);
-          if (!filePath) {
-            res.writeHead(404);
-            res.end("Not found");
-            return;
-          }
-          buf = readFileSync(filePath);
+          buf = readHeadFile(bootstrap, file, null);
         }
         const ext = file.split(".").pop()?.toLowerCase();
         const mimeMap = {
@@ -391,6 +546,31 @@ async function main() {
       return;
     }
 
+    if (req.method === "POST" && req.url === "/api/draft") {
+      let body = "";
+      req.on("data", (chunk) => {
+        body += chunk;
+      });
+      req.on("end", () => {
+        try {
+          const data = JSON.parse(body);
+          // Never overwrite a saved draft with an empty one (e.g. after a commit switch)
+          if (!isEmptyFeedback(data)) {
+            saveFiles([
+              [`${prefix}.draft.json`, JSON.stringify(data, null, 2)],
+              [`${prefix}.draft.md`, formatFeedback(data, bootstrap) + "\n"],
+            ]);
+          }
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ ok: true }));
+        } catch {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "Invalid JSON" }));
+        }
+      });
+      return;
+    }
+
     if (req.method === "POST" && req.url === "/api/feedback") {
       let body = "";
       req.on("data", (chunk) => {
@@ -401,7 +581,7 @@ async function main() {
           const data = JSON.parse(body);
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ ok: true }));
-          resolveFeedback(data);
+          emitFeedback(tab, data);
         } catch {
           res.writeHead(400, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ error: "Invalid JSON" }));
@@ -427,12 +607,10 @@ async function main() {
     }
   });
 
-  const feedback = await feedbackPromise;
-  const markdown = formatFeedback(feedback, bootstrap);
-  process.stdout.write(markdown + "\n");
-
+  await allDone;
   server.close();
-  process.exit(0);
+  // Let stdout flush before exiting (it can be async when piped)
+  process.stdout.write("", () => process.exit(0));
 }
 
 main().catch((err) => {

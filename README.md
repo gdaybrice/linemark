@@ -48,6 +48,16 @@ This registers `/linemark` as a slash command in Claude Code, Cursor, Codex, Gem
 
 Your agent reads your comments and addresses each one. Run `/linemark` again to review the next round. Repeat until you're happy.
 
+### Review a stack of branches
+
+Pass an ordered list of refs to review stacked branches (or stacked PRs) in one launch:
+
+```bash
+/linemark main pr1 pr2 pr3
+```
+
+This opens one tab per range (`main..pr1`, `pr1..pr2`, `pr2..pr3`). Each tab shows only the commits of that branch, with its own comments. Submit a tab on its own: its feedback is printed right away, and the other tabs stay open. Or use **Submit all** to send every remaining tab at once. Tabs you never opened are reported as "not reviewed". linemark exits once every tab is sent.
+
 ## What you get
 
 - Side-by-side and unified diff views
@@ -63,4 +73,15 @@ Your agent reads your comments and addresses each one. Run `/linemark` again to 
 
 `/linemark` starts a local server and opens a review UI in your browser. It defaults to showing working tree changes, and you can switch between individual commits or all commits from the dropdown. When you submit, your comments come back as structured feedback on stdout. Your agent reads them and acts on each one.
 
-One file for the server. One file for the UI. No build step. No dependencies beyond Node.
+### Feedback is saved to disk
+
+Every review is also written to your temp directory (`os.tmpdir()`), so a truncated stdout, a crashed agent or a closed terminal never loses your comments:
+
+- `<tmpdir>/linemark/<repo>-<timestamp>.md`: the same markdown that is printed on stdout
+- `<tmpdir>/linemark/<repo>-<timestamp>.json`: the raw payload from the UI
+- `<tmpdir>/linemark/<repo>-<timestamp>.draft.md` / `.draft.json`: autosaved while you review, about one second after each change, and removed once you submit
+- In stack mode, the same files per tab (`<repo>-<timestamp>-<NN>-<branch>.*`), plus `<repo>-<timestamp>.md` with everything printed so far
+
+The path of the saved file is printed on stderr. Files are readable only by your user. A failed write prints a warning and never blocks the review.
+
+One file for the server. One file for the UI, plus a small tab shell for stacks. No build step. No dependencies beyond Node.
