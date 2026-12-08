@@ -63,4 +63,14 @@ Your agent reads your comments and addresses each one. Run `/linemark` again to 
 
 `/linemark` starts a local server and opens a review UI in your browser. It defaults to showing working tree changes, and you can switch between individual commits or all commits from the dropdown. When you submit, your comments come back as structured feedback on stdout. Your agent reads them and acts on each one.
 
+### Feedback is saved to disk
+
+Every review is also written to your temp directory (`os.tmpdir()`), so a truncated stdout, a crashed agent or a closed terminal never loses your comments:
+
+- `<tmpdir>/linemark/<repo>-<timestamp>.md`: the same markdown that is printed on stdout
+- `<tmpdir>/linemark/<repo>-<timestamp>.json`: the raw payload from the UI
+- `<tmpdir>/linemark/<repo>-<timestamp>.draft.md` / `.draft.json`: autosaved while you review, about one second after each change, and removed once you submit
+
+The path of the saved file is printed on stderr. Files are readable only by your user. A failed write prints a warning and never blocks the review.
+
 One file for the server. One file for the UI. No build step. No dependencies beyond Node.
