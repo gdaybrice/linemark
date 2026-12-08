@@ -472,6 +472,13 @@
             .replace(/"/g, "&quot;");
         }
 
+        // In stack mode each tab runs in an iframe of stack.html: report state to it
+        function notifyParent(msg) {
+          if (window.parent !== window) {
+            window.parent.postMessage({ source: "linemark", ...msg }, location.origin);
+          }
+        }
+
         if (!bootstrap) {
           app.innerHTML = `<div class="flex items-center justify-center min-h-screen">
               <div class="text-center">
@@ -757,13 +764,13 @@
             // Left side (old)
             html += '<div class="diff-side flex flex-1 min-w-0 border-r border-gh-border p-4">';
             if (!isNew) {
-              html += `<div>${!isDeleted ? `<div class="text-[10px] uppercase tracking-wider text-gh-muted mb-2">Before</div>` : ""}<img src="/api/raw-file?file=${encodeURIComponent(name)}&ref=old" class="max-h-[200px] border border-gh-border" onerror="this.parentElement.innerHTML='<span class=text-gh-muted>unavailable</span>'" /></div>`;
+              html += `<div>${!isDeleted ? `<div class="text-[10px] uppercase tracking-wider text-gh-muted mb-2">Before</div>` : ""}<img src="api/raw-file?file=${encodeURIComponent(name)}&ref=old" class="max-h-[200px] border border-gh-border" onerror="this.parentElement.innerHTML='<span class=text-gh-muted>unavailable</span>'" /></div>`;
             }
             html += "</div>";
             // Right side (new)
             html += '<div class="diff-side flex flex-1 min-w-0 p-4">';
             if (!isDeleted) {
-              html += `<div>${!isNew ? `<div class="text-[10px] uppercase tracking-wider text-gh-muted mb-2">After</div>` : ""}<img src="/api/raw-file?file=${encodeURIComponent(name)}" class="max-h-[200px] border border-gh-border" /></div>`;
+              html += `<div>${!isNew ? `<div class="text-[10px] uppercase tracking-wider text-gh-muted mb-2">After</div>` : ""}<img src="api/raw-file?file=${encodeURIComponent(name)}" class="max-h-[200px] border border-gh-border" /></div>`;
             }
             html += "</div>";
             html += "</div>";
@@ -772,13 +779,13 @@
           // Unified view
           let html = '<div class="p-4 flex items-start gap-6">';
           if (!isNew && !isDeleted) {
-            html += `<div><div class="text-[10px] uppercase tracking-wider text-gh-muted mb-2">Before</div><img src="/api/raw-file?file=${encodeURIComponent(name)}&ref=old" class="max-h-[200px] border border-gh-border" onerror="this.parentElement.innerHTML='<span class=text-gh-muted>unavailable</span>'" /></div>`;
+            html += `<div><div class="text-[10px] uppercase tracking-wider text-gh-muted mb-2">Before</div><img src="api/raw-file?file=${encodeURIComponent(name)}&ref=old" class="max-h-[200px] border border-gh-border" onerror="this.parentElement.innerHTML='<span class=text-gh-muted>unavailable</span>'" /></div>`;
             html += `<span class="text-gh-muted text-lg mt-6">&rarr;</span>`;
-            html += `<div><div class="text-[10px] uppercase tracking-wider text-gh-muted mb-2">After</div><img src="/api/raw-file?file=${encodeURIComponent(name)}" class="max-h-[200px] border border-gh-border" /></div>`;
+            html += `<div><div class="text-[10px] uppercase tracking-wider text-gh-muted mb-2">After</div><img src="api/raw-file?file=${encodeURIComponent(name)}" class="max-h-[200px] border border-gh-border" /></div>`;
           } else if (isNew) {
-            html += `<div><img src="/api/raw-file?file=${encodeURIComponent(name)}" class="max-h-[200px] border border-gh-border" /></div>`;
+            html += `<div><img src="api/raw-file?file=${encodeURIComponent(name)}" class="max-h-[200px] border border-gh-border" /></div>`;
           } else {
-            html += `<div><img src="/api/raw-file?file=${encodeURIComponent(name)}&ref=old" class="max-h-[200px] border border-gh-border" /></div>`;
+            html += `<div><img src="api/raw-file?file=${encodeURIComponent(name)}&ref=old" class="max-h-[200px] border border-gh-border" /></div>`;
           }
           html += "</div>";
           return html;
@@ -1095,7 +1102,7 @@
               commitSelect.disabled = true;
               targetEl.innerHTML = `<div class="flex items-center justify-center py-20"><div class="text-[13px] text-gh-muted">Loading diff...</div></div>`;
               try {
-                const res = await fetch(`/api/diff?commit=${encodeURIComponent(val)}`);
+                const res = await fetch(`api/diff?commit=${encodeURIComponent(val)}`);
                 const data = await res.json();
                 commitSelect.disabled = false;
                 renderDiffView(data);
@@ -1594,7 +1601,7 @@
               expandBar.innerHTML = `${EXPAND_ICON}<span class="font-mono">Loading...</span>`;
               try {
                 const res = await fetch(
-                  `/api/context?file=${encodeURIComponent(expandFile)}&start=${fromNew}&end=${toNew}`,
+                  `api/context?file=${encodeURIComponent(expandFile)}&start=${fromNew}&end=${toNew}`,
                 );
                 const data = await res.json();
                 if (!data.lines) return;
@@ -1688,7 +1695,7 @@
                 richToggle.classList.add("text-gh-text");
                 inner.innerHTML =
                   '<div class="rich-diff-content"><p class="text-gh-muted text-[13px]">Loading...</p></div>';
-                fetch(`/api/file-versions?file=${encodeURIComponent(fileName)}`)
+                fetch(`api/file-versions?file=${encodeURIComponent(fileName)}`)
                   .then((r) => r.json())
                   .then((data) => {
                     if (richToggle.dataset.richActive !== "true") return;
@@ -1710,7 +1717,7 @@
                           const resolved = new URL(src, `http://x/${dir}__anchor__`).pathname
                             .slice(1)
                             .replace("__anchor__", "");
-                          return pre + `/api/raw-file?file=${encodeURIComponent(resolved)}` + post;
+                          return pre + `api/raw-file?file=${encodeURIComponent(resolved)}` + post;
                         },
                       );
                     }
@@ -1862,7 +1869,7 @@
             clearTimeout(draftTimer);
             draftTimer = setTimeout(() => {
               if (submitted) return;
-              fetch("/api/draft", {
+              fetch("api/draft", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
@@ -1880,6 +1887,7 @@
             saveDraft();
             const n = annotations.size;
             const text = `${n} comment${n !== 1 ? "s" : ""}`;
+            notifyParent({ type: "count", count: n });
             document.getElementById("comment-count").textContent = text;
             document.getElementById("comment-count-bottom").textContent = text;
           }
@@ -1891,7 +1899,7 @@
           document.getElementById("btn-cancel").addEventListener("click", () => {
             if (submitted) return;
             submitted = true;
-            fetch("/api/feedback", {
+            fetch("api/feedback", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
@@ -1901,6 +1909,7 @@
                 cancelled: true,
               }),
             }).catch(() => {});
+            notifyParent({ type: "done", state: "cancelled" });
             app.innerHTML = renderEndScreen("Review cancelled", true);
           });
           document.getElementById("btn-approve").addEventListener("click", () => submit(true));
@@ -1926,14 +1935,17 @@
               approved,
             };
             try {
-              await fetch("/api/feedback", {
+              await fetch("api/feedback", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify(payload),
               });
             } catch {}
+            notifyParent({ type: "done", state: approved ? "approved" : "sent" });
             app.innerHTML = renderEndScreen(approved ? "Changes approved" : "Feedback sent");
           }
+          // Used by stack.html "Submit all"
+          window.__linemarkSubmit = submit;
         } // end renderDiffView
 
         // --- Loading state ---
@@ -1946,10 +1958,10 @@
 
         // Fetch commits and diff in parallel
         Promise.all([
-          fetch("/api/commits")
+          fetch("api/commits")
             .then((r) => r.json())
             .catch(() => []),
-          fetch(`/api/diff?commit=${bootstrap.hasWorktreeChanges ? "working" : "all"}`).then((r) =>
+          fetch(`api/diff?commit=${bootstrap.hasWorktreeChanges ? "working" : "all"}`).then((r) =>
             r.json(),
           ),
         ])
