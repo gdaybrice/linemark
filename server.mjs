@@ -2,9 +2,10 @@
 
 import { createServer } from "node:http";
 import { execSync, execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const MAX_BUFFER = 10 * 1024 * 1024;
@@ -241,6 +242,33 @@ function formatFeedback(data, diffData) {
   return md;
 }
 
+// Every review is also written to <tmpdir>/linemark/, so feedback survives a
+// truncated stdout, a crashed agent, or a closed terminal.
+const SAVE_DIR = join(tmpdir(), "linemark");
+
+function savePrefix(cwd) {
+  const repo = basename(cwd).replace(/[^a-zA-Z0-9_.-]/g, "_") || "review";
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  return join(SAVE_DIR, `${repo}-${stamp}`);
+}
+
+function saveFiles(files) {
+  try {
+    mkdirSync(SAVE_DIR, { recursive: true, mode: 0o700 });
+    for (const [path, content] of files) {
+      writeFileSync(path, content, { mode: 0o600 });
+    }
+    return true;
+  } catch (err) {
+    process.stderr.write(`Warning: could not save feedback to ${SAVE_DIR}: ${err.message}\n`);
+    return false;
+  }
+}
+
+function isEmptyFeedback(data) {
+  return !data?.annotations?.length && !data?.generalComment && !data?.generalImages?.length;
+}
+
 async function main() {
   const bootstrap = resolveBootstrap();
 
@@ -258,6 +286,8 @@ async function main() {
     "<!--__DIFF_DATA__-->",
     `<script>window.__BOOTSTRAP__ = JSON.parse(atob("${b64}"));</script>`,
   );
+
+  const prefix = savePrefix(bootstrap.cwd);
 
   let resolveFeedback;
   const feedbackPromise = new Promise((resolve) => {
@@ -391,6 +421,31 @@ async function main() {
       return;
     }
 
+    if (req.method === "POST" && req.url === "/api/draft") {
+      let body = "";
+      req.on("data", (chunk) => {
+        body += chunk;
+      });
+      req.on("end", () => {
+        try {
+          const data = JSON.parse(body);
+          // Never overwrite a saved draft with an empty one (e.g. after a commit switch)
+          if (!isEmptyFeedback(data)) {
+            saveFiles([
+              [`${prefix}.draft.json`, JSON.stringify(data, null, 2)],
+              [`${prefix}.draft.md`, formatFeedback(data, bootstrap) + "\n"],
+            ]);
+          }
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ ok: true }));
+        } catch {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "Invalid JSON" }));
+        }
+      });
+      return;
+    }
+
     if (req.method === "POST" && req.url === "/api/feedback") {
       let body = "";
       req.on("data", (chunk) => {
@@ -429,6 +484,17 @@ async function main() {
 
   const feedback = await feedbackPromise;
   const markdown = formatFeedback(feedback, bootstrap);
+  const saved = saveFiles([
+    [`${prefix}.json`, JSON.stringify(feedback, null, 2)],
+    [`${prefix}.md`, markdown + "\n"],
+  ]);
+  if (saved) {
+    try {
+      rmSync(`${prefix}.draft.json`, { force: true });
+      rmSync(`${prefix}.draft.md`, { force: true });
+    } catch {}
+    process.stderr.write(`Feedback saved to ${prefix}.md\n`);
+  }
   process.stdout.write(markdown + "\n");
 
   server.close();

@@ -1856,7 +1856,28 @@
           );
 
           // --- Submit ---
+          // Autosave a draft on every change so a crash never loses comments
+          let draftTimer = null;
+          function saveDraft() {
+            clearTimeout(draftTimer);
+            draftTimer = setTimeout(() => {
+              if (submitted) return;
+              fetch("/api/draft", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  annotations: Array.from(annotations.values()),
+                  generalComment: document.getElementById("general-comment")?.value?.trim() || "",
+                  generalImages: generalImgHandler.getImages(),
+                  approved: false,
+                }),
+              }).catch(() => {});
+            }, 1000);
+          }
+          document.getElementById("general-comment")?.addEventListener("input", saveDraft);
+
           function updateCommentCount() {
+            saveDraft();
             const n = annotations.size;
             const text = `${n} comment${n !== 1 ? "s" : ""}`;
             document.getElementById("comment-count").textContent = text;
