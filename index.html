@@ -452,6 +452,23 @@
         text-decoration: line-through;
         opacity: 0.6;
       }
+      /* Symbol panel: declaration + usages of the clicked identifier */
+      .symbol-flash > *,
+      .symbol-flash {
+        animation: symbol-flash 1.6s ease-out;
+      }
+      @keyframes symbol-flash {
+        0%,
+        40% {
+          background: var(--color-range-overlay);
+          box-shadow: inset 2px 0 0 var(--color-blue);
+        }
+      }
+      .symbol-entry mark {
+        background: var(--color-range-overlay);
+        color: inherit;
+        border-bottom: 1px solid var(--color-blue);
+      }
     </style>
   </head>
   <body class="bg-gh-bg text-gh-text font-sans">
@@ -470,6 +487,13 @@
             .replace(/</g, "&lt;")
             .replace(/>/g, "&gt;")
             .replace(/"/g, "&quot;");
+        }
+
+        // In stack mode each tab runs in an iframe of stack.html: report state to it
+        function notifyParent(msg) {
+          if (window.parent !== window) {
+            window.parent.postMessage({ source: "linemark", ...msg }, location.origin);
+          }
         }
 
         if (!bootstrap) {
@@ -757,13 +781,13 @@
             // Left side (old)
             html += '<div class="diff-side flex flex-1 min-w-0 border-r border-gh-border p-4">';
             if (!isNew) {
-              html += `<div>${!isDeleted ? `<div class="text-[10px] uppercase tracking-wider text-gh-muted mb-2">Before</div>` : ""}<img src="/api/raw-file?file=${encodeURIComponent(name)}&ref=old" class="max-h-[200px] border border-gh-border" onerror="this.parentElement.innerHTML='<span class=text-gh-muted>unavailable</span>'" /></div>`;
+              html += `<div>${!isDeleted ? `<div class="text-[10px] uppercase tracking-wider text-gh-muted mb-2">Before</div>` : ""}<img src="api/raw-file?file=${encodeURIComponent(name)}&ref=old" class="max-h-[200px] border border-gh-border" onerror="this.parentElement.innerHTML='<span class=text-gh-muted>unavailable</span>'" /></div>`;
             }
             html += "</div>";
             // Right side (new)
             html += '<div class="diff-side flex flex-1 min-w-0 p-4">';
             if (!isDeleted) {
-              html += `<div>${!isNew ? `<div class="text-[10px] uppercase tracking-wider text-gh-muted mb-2">After</div>` : ""}<img src="/api/raw-file?file=${encodeURIComponent(name)}" class="max-h-[200px] border border-gh-border" /></div>`;
+              html += `<div>${!isNew ? `<div class="text-[10px] uppercase tracking-wider text-gh-muted mb-2">After</div>` : ""}<img src="api/raw-file?file=${encodeURIComponent(name)}" class="max-h-[200px] border border-gh-border" /></div>`;
             }
             html += "</div>";
             html += "</div>";
@@ -772,13 +796,13 @@
           // Unified view
           let html = '<div class="p-4 flex items-start gap-6">';
           if (!isNew && !isDeleted) {
-            html += `<div><div class="text-[10px] uppercase tracking-wider text-gh-muted mb-2">Before</div><img src="/api/raw-file?file=${encodeURIComponent(name)}&ref=old" class="max-h-[200px] border border-gh-border" onerror="this.parentElement.innerHTML='<span class=text-gh-muted>unavailable</span>'" /></div>`;
+            html += `<div><div class="text-[10px] uppercase tracking-wider text-gh-muted mb-2">Before</div><img src="api/raw-file?file=${encodeURIComponent(name)}&ref=old" class="max-h-[200px] border border-gh-border" onerror="this.parentElement.innerHTML='<span class=text-gh-muted>unavailable</span>'" /></div>`;
             html += `<span class="text-gh-muted text-lg mt-6">&rarr;</span>`;
-            html += `<div><div class="text-[10px] uppercase tracking-wider text-gh-muted mb-2">After</div><img src="/api/raw-file?file=${encodeURIComponent(name)}" class="max-h-[200px] border border-gh-border" /></div>`;
+            html += `<div><div class="text-[10px] uppercase tracking-wider text-gh-muted mb-2">After</div><img src="api/raw-file?file=${encodeURIComponent(name)}" class="max-h-[200px] border border-gh-border" /></div>`;
           } else if (isNew) {
-            html += `<div><img src="/api/raw-file?file=${encodeURIComponent(name)}" class="max-h-[200px] border border-gh-border" /></div>`;
+            html += `<div><img src="api/raw-file?file=${encodeURIComponent(name)}" class="max-h-[200px] border border-gh-border" /></div>`;
           } else {
-            html += `<div><img src="/api/raw-file?file=${encodeURIComponent(name)}&ref=old" class="max-h-[200px] border border-gh-border" /></div>`;
+            html += `<div><img src="api/raw-file?file=${encodeURIComponent(name)}&ref=old" class="max-h-[200px] border border-gh-border" /></div>`;
           }
           html += "</div>";
           return html;
@@ -1003,6 +1027,7 @@
               </div>`;
 
           app.innerHTML = `
+    <div id="symbol-tooltip" class="hidden fixed z-[300] pointer-events-none bg-gh-surface border border-gh-border shadow-lg px-3 py-2 font-mono text-[12px] leading-5 text-gh-text whitespace-pre-wrap break-words"></div>
     <div class="flex min-h-screen">
       <div class="w-[260px] min-w-[260px] bg-gh-surface border-r border-gh-border sticky top-0 h-screen flex flex-col">
         <div class="px-3 flex items-center border-b border-gh-border" style="height:47.5px">
@@ -1014,6 +1039,7 @@
         <div class="flex-1 overflow-y-auto">
           <div class="py-1" id="file-tree">${buildFileTree([...fileStats.values()])}</div>
         </div>
+        <div id="symbol-panel" class="hidden border-t border-gh-border overflow-y-auto" style="max-height:50%"></div>
       </div>
       <div class="flex-1 min-w-0 flex flex-col">
         <div class="sticky top-0 z-[100] bg-gh-surface border-b border-gh-border px-4 flex items-center justify-between" style="height:47.5px">
@@ -1095,7 +1121,7 @@
               commitSelect.disabled = true;
               targetEl.innerHTML = `<div class="flex items-center justify-center py-20"><div class="text-[13px] text-gh-muted">Loading diff...</div></div>`;
               try {
-                const res = await fetch(`/api/diff?commit=${encodeURIComponent(val)}`);
+                const res = await fetch(`api/diff?commit=${encodeURIComponent(val)}`);
                 const data = await res.json();
                 commitSelect.disabled = false;
                 renderDiffView(data);
@@ -1594,7 +1620,7 @@
               expandBar.innerHTML = `${EXPAND_ICON}<span class="font-mono">Loading...</span>`;
               try {
                 const res = await fetch(
-                  `/api/context?file=${encodeURIComponent(expandFile)}&start=${fromNew}&end=${toNew}`,
+                  `api/context?file=${encodeURIComponent(expandFile)}&start=${fromNew}&end=${toNew}`,
                 );
                 const data = await res.json();
                 if (!data.lines) return;
@@ -1688,7 +1714,7 @@
                 richToggle.classList.add("text-gh-text");
                 inner.innerHTML =
                   '<div class="rich-diff-content"><p class="text-gh-muted text-[13px]">Loading...</p></div>';
-                fetch(`/api/file-versions?file=${encodeURIComponent(fileName)}`)
+                fetch(`api/file-versions?file=${encodeURIComponent(fileName)}`)
                   .then((r) => r.json())
                   .then((data) => {
                     if (richToggle.dataset.richActive !== "true") return;
@@ -1710,7 +1736,7 @@
                           const resolved = new URL(src, `http://x/${dir}__anchor__`).pathname
                             .slice(1)
                             .replace("__anchor__", "");
-                          return pre + `/api/raw-file?file=${encodeURIComponent(resolved)}` + post;
+                          return pre + `api/raw-file?file=${encodeURIComponent(resolved)}` + post;
                         },
                       );
                     }
@@ -1753,6 +1779,256 @@
               const headerEl = commentBtn.closest(".diff-file-header");
               if (headerEl) showFileComment(fileName, headerEl);
             }
+          });
+
+          // --- Symbol panel: click or select an identifier to list its declaration and usages ---
+          const symbolPanel = document.getElementById("symbol-panel");
+          const IDENT_CHAR = /[\p{L}\p{N}_$]/u;
+          const IDENT_RE = /^[\p{L}_$][\p{L}\p{N}_$]*$/u;
+          const SYMBOL_REASONS = {
+            "no-provider": "no language provider for this file",
+            "no-declaration": "no declaration found in scope",
+            "position-mismatch": "line differs from the head version",
+            "deleted-line": "deleted line, searching the head version",
+          };
+          let symbolRequest = 0;
+          // Entries of the open panel, indexed by data-symbol-idx (full line text for the tooltip)
+          let symbolEntries = [];
+          const symbolTooltip = document.getElementById("symbol-tooltip");
+
+          // Code cell of a diff row (not a line number, not a comment row)
+          function codeCellOf(node) {
+            const el = node?.nodeType === 1 ? node : node?.parentElement;
+            const cell = el?.closest(".diff-row div:not(.diff-linenum):not(.diff-side)");
+            if (!cell) return null;
+            const parent = cell.parentElement;
+            return parent?.classList.contains("diff-row") || parent?.classList.contains("diff-side")
+              ? cell
+              : null;
+          }
+
+          function textOffsetIn(cell, node, offset) {
+            const range = document.createRange();
+            range.setStart(cell, 0);
+            range.setEnd(node, offset);
+            return range.toString().length;
+          }
+
+          // Identifier under the caret or exactly selected, with its column in the line (prefix excluded)
+          function identifierAtSelection(cell) {
+            const sel = window.getSelection();
+            if (!sel || !sel.rangeCount) return null;
+            const range = sel.getRangeAt(0);
+            if (!cell.contains(range.startContainer) || !cell.contains(range.endContainer))
+              return null;
+            const text = cell.textContent;
+            let start = textOffsetIn(cell, range.startContainer, range.startOffset);
+            let end = textOffsetIn(cell, range.endContainer, range.endOffset);
+            if (start === end) {
+              while (start > 1 && IDENT_CHAR.test(text[start - 1])) start--;
+              while (end < text.length && IDENT_CHAR.test(text[end])) end++;
+            }
+            const name = text.slice(start, end);
+            if (start < 1 || !IDENT_RE.test(name)) return null;
+            return { name, col: start - 1 };
+          }
+
+          // Head line of the row the cell is in, or null on a deleted line
+          function headLineOf(cell) {
+            const row = cell.closest(".diff-row");
+            const deleted =
+              cell.classList.contains("bg-diff-delBg") || row.classList.contains("bg-diff-delBg");
+            const right = parseInt(row.dataset.right, 10);
+            return deleted || isNaN(right) ? null : right;
+          }
+
+          function findDiffRow(fileName, line) {
+            return targetEl.querySelector(
+              `.diff-row[data-file="${CSS.escape(fileName)}"][data-right="${line}"]`,
+            );
+          }
+
+          function symbolSnippet(entry, name) {
+            const text = entry.text.length > 160 ? entry.text.slice(0, 160) + "…" : entry.text;
+            const col = entry.col;
+            if (col == null || text.slice(col, col + name.length) !== name) return esc(text.trim());
+            // Keep the name visible in the narrow sidebar
+            const fullLead = text.slice(0, col).replace(/^\s+/, "");
+            const lead = fullLead.length > 18 ? "…" + fullLead.slice(-16) : fullLead;
+            return `${esc(lead)}<mark>${esc(name)}</mark>${esc(text.slice(col + name.length))}`;
+          }
+
+          function symbolEntryHTML(entry, name, fileName, idx) {
+            const inDiff = !!findDiffRow(fileName, entry.line);
+            return `<button class="symbol-entry w-full text-left flex items-baseline gap-2 px-3 py-1 hover:bg-gh-badgeBg transition-colors" data-symbol-line="${entry.line}" data-symbol-idx="${idx}" aria-label="Line ${entry.line}">
+              <span class="symbol-linenum font-mono text-[11px] w-10 shrink-0 text-right ${inDiff ? "text-gh-muted" : "text-gh-mutedHalf"}">${inDiff ? "" : "+"}${entry.line}</span>
+              <span class="font-mono text-[11px] text-gh-text truncate min-w-0 flex-1">${symbolSnippet(entry, name)}</span>
+            </button>`;
+          }
+
+          function renderSymbolPanel(fileName, data) {
+            const { name, declaration, usages } = data;
+            const sectionTitle = (t) =>
+              `<div class="px-3 pt-2 pb-1 text-[10px] font-medium uppercase tracking-[0.1em] text-gh-muted">${t}</div>`;
+            let html = `<div class="sticky top-0 bg-gh-surface px-3 py-2 border-b border-gh-borderSubtle flex items-center gap-2">
+              <span class="font-mono text-[12px] text-gh-text truncate">${esc(name)}</span>
+              <span class="text-[10px] text-gh-muted truncate min-w-0" title="${esc(fileName)}">${esc(fileName.split("/").pop())}</span>
+              <button class="ml-auto text-gh-muted hover:text-gh-text text-[14px] leading-none" data-symbol-close title="Close">&times;</button>
+            </div>`;
+            if (data.mode === "text") {
+              html += `<div class="mx-3 mt-2 px-2 py-1 border border-gh-borderSubtle text-[11px] text-gh-muted">Text search: ${esc(SYMBOL_REASONS[data.reason] || data.reason)}. Every whole-word match in the head version, scope not checked.</div>`;
+            }
+            if (declaration) {
+              html += sectionTitle("Declaration");
+              html += symbolEntryHTML(declaration, name, fileName, 0);
+            }
+            html += sectionTitle(
+              `${data.mode === "text" ? "Matches" : "Usages"} (${usages.length}${data.truncated ? "+" : ""})`,
+            );
+            html += usages.length
+              ? usages
+                  .map((u, i) => symbolEntryHTML(u, name, fileName, i + (declaration ? 1 : 0)))
+                  .join("")
+              : '<div class="px-3 py-1 text-[11px] text-gh-muted">None</div>';
+            const entries = declaration ? [declaration, ...usages] : usages;
+            symbolEntries = entries;
+            if (entries.some((u) => !findDiffRow(fileName, u.line))) {
+              html +=
+                '<div class="px-3 pt-2 text-[10px] text-gh-mutedHalf">+N: line outside the diff, click to expand it</div>';
+            }
+            symbolPanel.innerHTML = `<div class="pb-2" data-symbol-file="${esc(fileName)}">${html}</div>`;
+            symbolPanel.classList.remove("hidden");
+          }
+
+          async function showSymbol(fileName, name, line, col, lineText) {
+            const req = ++symbolRequest;
+            const params = new URLSearchParams({ file: fileName, name });
+            if (line) params.set("line", line);
+            if (col != null) params.set("col", col);
+            if (line) params.set("text", lineText);
+            try {
+              const res = await fetch(`api/symbols?${params}`);
+              const data = await res.json();
+              if (req !== symbolRequest || !res.ok || data.mode === "none") return;
+              renderSymbolPanel(fileName, data);
+            } catch {}
+          }
+
+          function waitFor(check, timeoutMs) {
+            return new Promise((resolve) => {
+              const startedAt = Date.now();
+              const tick = () => {
+                const found = check();
+                if (found || Date.now() - startedAt > timeoutMs) resolve(found);
+                else setTimeout(tick, 50);
+              };
+              tick();
+            });
+          }
+
+          async function jumpToLine(fileName, line) {
+            const fileEl = document.getElementById(`file-${CSS.escape(fileName)}`);
+            if (!fileEl) return;
+            fileEl.querySelector(".diff-file-content")?.classList.remove("collapsed");
+            const chevron = fileEl.querySelector(".collapse-btn svg");
+            if (chevron) chevron.style.transform = "";
+            let row = findDiffRow(fileName, line);
+            if (!row) {
+              const bar = [...fileEl.querySelectorAll(".expand-bar")].find((b) => {
+                const from = parseInt(b.dataset.expandFromNew, 10);
+                const to = parseInt(b.dataset.expandToNew, 10);
+                return from <= line && line <= to;
+              });
+              if (bar) {
+                bar.click();
+                row = await waitFor(() => findDiffRow(fileName, line), 3000);
+              }
+            }
+            if (!row) {
+              fileEl.scrollIntoView({ block: "start" });
+              return;
+            }
+            row.scrollIntoView({ block: "center" });
+            row.classList.remove("symbol-flash");
+            void row.offsetWidth;
+            row.classList.add("symbol-flash");
+          }
+
+          function hideSymbolTooltip() {
+            symbolTooltip.classList.add("hidden");
+          }
+
+          // Full, highlighted line next to the hovered entry, kept inside the viewport
+          function showSymbolTooltip(entryEl) {
+            const entry = symbolEntries[Number(entryEl.dataset.symbolIdx)];
+            const fileName = symbolPanel.querySelector("[data-symbol-file]")?.dataset.symbolFile;
+            if (!entry || !fileName) return;
+            const code = highlightCode(entry.text.replace(/^\s+/, ""), langFromFile(fileName));
+            symbolTooltip.innerHTML = `<span class="select-none text-gh-muted">${entry.line}  </span>${code}`;
+            const margin = 8;
+            const rect = entryEl.getBoundingClientRect();
+            const panelRight = symbolPanel.getBoundingClientRect().right;
+            let left = panelRight + margin;
+            let maxWidth = Math.min(720, window.innerWidth - left - margin);
+            // Not enough room beside the sidebar: use the full width, below the entry
+            const beside = maxWidth >= 240;
+            if (!beside) {
+              left = margin;
+              maxWidth = window.innerWidth - 2 * margin;
+            }
+            symbolTooltip.style.maxWidth = `${maxWidth}px`;
+            symbolTooltip.style.left = `${left}px`;
+            symbolTooltip.classList.remove("hidden");
+            const height = symbolTooltip.offsetHeight;
+            const preferred = beside ? rect.top : rect.bottom + 4;
+            const top = Math.max(margin, Math.min(preferred, window.innerHeight - height - margin));
+            symbolTooltip.style.top = `${top}px`;
+          }
+
+          symbolPanel.addEventListener("mouseover", (e) => {
+            const entryEl = e.target.closest("[data-symbol-idx]");
+            if (entryEl) showSymbolTooltip(entryEl);
+            else hideSymbolTooltip();
+          });
+          symbolPanel.addEventListener("mouseleave", hideSymbolTooltip);
+          symbolPanel.addEventListener("scroll", hideSymbolTooltip);
+
+          symbolPanel.addEventListener("click", async (e) => {
+            hideSymbolTooltip();
+            if (e.target.closest("[data-symbol-close]")) {
+              symbolPanel.classList.add("hidden");
+              symbolPanel.innerHTML = "";
+              return;
+            }
+            const entry = e.target.closest("[data-symbol-line]");
+            if (!entry) return;
+            const fileName = symbolPanel.querySelector("[data-symbol-file]")?.dataset.symbolFile;
+            if (!fileName) return;
+            await jumpToLine(fileName, parseInt(entry.dataset.symbolLine, 10));
+            // Expanding may have brought other entries into the diff
+            for (const el of symbolPanel.querySelectorAll("[data-symbol-line]")) {
+              if (findDiffRow(fileName, el.dataset.symbolLine)) {
+                const num = el.querySelector(".symbol-linenum");
+                num.textContent = el.dataset.symbolLine;
+                num.classList.replace("text-gh-mutedHalf", "text-gh-muted");
+              }
+            }
+          });
+
+          targetEl.addEventListener("mouseup", (e) => {
+            if (dragState || e.button !== 0) return;
+            const cell = codeCellOf(e.target);
+            if (!cell) return;
+            const row = cell.closest(".diff-row");
+            const fileName = row?.dataset.file;
+            if (!fileName) return;
+            // Let the browser update the selection first
+            setTimeout(() => {
+              const hit = identifierAtSelection(cell);
+              if (!hit) return;
+              // Displayed line without the +/- prefix, checked against head by the server
+              showSymbol(fileName, hit.name, headLineOf(cell), hit.col, cell.textContent.slice(1));
+            }, 0);
           });
 
           // --- Multi-line selection ---
@@ -1856,9 +2132,31 @@
           );
 
           // --- Submit ---
+          // Autosave a draft on every change so a crash never loses comments
+          let draftTimer = null;
+          function saveDraft() {
+            clearTimeout(draftTimer);
+            draftTimer = setTimeout(() => {
+              if (submitted) return;
+              fetch("api/draft", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  annotations: Array.from(annotations.values()),
+                  generalComment: document.getElementById("general-comment")?.value?.trim() || "",
+                  generalImages: generalImgHandler.getImages(),
+                  approved: false,
+                }),
+              }).catch(() => {});
+            }, 1000);
+          }
+          document.getElementById("general-comment")?.addEventListener("input", saveDraft);
+
           function updateCommentCount() {
+            saveDraft();
             const n = annotations.size;
             const text = `${n} comment${n !== 1 ? "s" : ""}`;
+            notifyParent({ type: "count", count: n });
             document.getElementById("comment-count").textContent = text;
             document.getElementById("comment-count-bottom").textContent = text;
           }
@@ -1870,7 +2168,7 @@
           document.getElementById("btn-cancel").addEventListener("click", () => {
             if (submitted) return;
             submitted = true;
-            fetch("/api/feedback", {
+            fetch("api/feedback", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
@@ -1880,6 +2178,7 @@
                 cancelled: true,
               }),
             }).catch(() => {});
+            notifyParent({ type: "done", state: "cancelled" });
             app.innerHTML = renderEndScreen("Review cancelled", true);
           });
           document.getElementById("btn-approve").addEventListener("click", () => submit(true));
@@ -1905,14 +2204,17 @@
               approved,
             };
             try {
-              await fetch("/api/feedback", {
+              await fetch("api/feedback", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify(payload),
               });
             } catch {}
+            notifyParent({ type: "done", state: approved ? "approved" : "sent" });
             app.innerHTML = renderEndScreen(approved ? "Changes approved" : "Feedback sent");
           }
+          // Used by stack.html "Submit all"
+          window.__linemarkSubmit = submit;
         } // end renderDiffView
 
         // --- Loading state ---
@@ -1925,10 +2227,10 @@
 
         // Fetch commits and diff in parallel
         Promise.all([
-          fetch("/api/commits")
+          fetch("api/commits")
             .then((r) => r.json())
             .catch(() => []),
-          fetch(`/api/diff?commit=${bootstrap.hasWorktreeChanges ? "working" : "all"}`).then((r) =>
+          fetch(`api/diff?commit=${bootstrap.hasWorktreeChanges ? "working" : "all"}`).then((r) =>
             r.json(),
           ),
         ])
