@@ -122,6 +122,7 @@
         --color-select-bg: rgba(56, 139, 253, 0.08);
         --color-hover-overlay: rgba(177, 186, 196, 0.12);
         --color-range-overlay: rgba(56, 139, 253, 0.06);
+        --color-range-select: rgba(56, 139, 253, 0.2);
         --color-code-bg: rgba(110, 118, 129, 0.12);
         --color-badge-bg: rgba(177, 186, 196, 0.12);
         --color-active-bg: rgba(177, 186, 196, 0.16);
@@ -158,6 +159,7 @@
         --color-select-bg: rgba(54, 77, 202, 0.06);
         --color-hover-overlay: rgba(208, 215, 222, 0.32);
         --color-range-overlay: rgba(54, 77, 202, 0.06);
+        --color-range-select: rgba(84, 174, 255, 0.24);
         --color-code-bg: rgba(175, 184, 193, 0.2);
         --color-badge-bg: rgba(175, 184, 193, 0.2);
         --color-active-bg: rgba(208, 215, 222, 0.4);
@@ -209,6 +211,10 @@
       }
       .side-select-range {
         background: var(--color-range-overlay);
+      }
+      /* Tint every cell of the range, gutter included, over its add/delete background */
+      .side-select-range > * {
+        background-image: linear-gradient(var(--color-range-select), var(--color-range-select));
       }
       .side-select-range .diff-linenum {
         box-shadow: inset 2px 0 0 0 var(--color-blue);
@@ -1777,7 +1783,8 @@
           function highlightSide(rows, side) {
             clearHighlight();
             for (const r of rows) {
-              const sideEl = r.querySelector(`[data-side-type="${side}"]`);
+              const sideEl =
+                viewMode === "unified" ? r : r.querySelector(`[data-side-type="${side}"]`);
               if (sideEl) {
                 sideEl.classList.add("side-select-range");
                 highlightedEls.push(sideEl);
@@ -1802,6 +1809,8 @@
             dragState = {
               startRow: diffRow,
               startLine: line,
+              endRow: diffRow,
+              endLine: line,
               side,
               startLineNum: lineNum,
               allRows,
@@ -1810,18 +1819,25 @@
             e.preventDefault();
           });
 
+          // Row under the pointer (anywhere on the row, not only the gutter) that has a
+          // line number on the dragged side, or null
+          function dragTargetRow(target) {
+            const diffRow = target.closest?.(".diff-row");
+            if (!diffRow || !dragState.allRows.includes(diffRow)) return null;
+            const line = parseInt(diffRow.dataset[dragState.side], 10);
+            return isNaN(line) ? null : { diffRow, line };
+          }
+
           targetEl.addEventListener("mousemove", (e) => {
             if (!dragState) return;
-            const lineNum = e.target.closest(".diff-linenum");
-            if (!lineNum || lineNum.classList.contains("empty")) return;
-            if (lineNum.dataset.side !== dragState.side) return;
-            const diffRow = lineNum.closest(".diff-row");
-            if (!diffRow) return;
+            const hit = dragTargetRow(e.target);
+            if (!hit || hit.diffRow === dragState.endRow) return;
+            dragState.endRow = hit.diffRow;
+            dragState.endLine = hit.line;
             // Use cached allRows from mousedown
             const { allRows } = dragState;
             const si = allRows.indexOf(dragState.startRow);
-            const ei = allRows.indexOf(diffRow);
-            if (si === -1 || ei === -1) return;
+            const ei = allRows.indexOf(hit.diffRow);
             const rows = allRows.slice(Math.min(si, ei), Math.max(si, ei) + 1);
             highlightSide(rows, dragState.side);
           });
@@ -1830,20 +1846,12 @@
             "mouseup",
             (e) => {
               if (!dragState) return;
+              const hit = dragTargetRow(e.target);
               const { startRow, startLine, side, startLineNum } = dragState;
+              // The range is the one shown while dragging, ending on the last valid row hovered
+              const endRow = hit?.diffRow ?? dragState.endRow;
+              const endLine = hit?.line ?? dragState.endLine;
               dragState = null;
-
-              let endLine = startLine;
-              let endRow = startRow;
-              const lineNum = e.target.closest(".diff-linenum");
-              if (
-                lineNum &&
-                !lineNum.classList.contains("empty") &&
-                lineNum.dataset.side === side
-              ) {
-                endRow = lineNum.closest(".diff-row");
-                endLine = parseInt(lineNum.dataset.line, 10) || startLine;
-              }
 
               const fromLine = Math.min(startLine, endLine);
               const toLine = Math.max(startLine, endLine);
