@@ -1075,7 +1075,17 @@
                   "px-2.5 py-1 text-[11px] font-medium text-gh-muted hover:text-gh-text";
               }
             });
+            // Re-rendering rebuilds every file expanded: keep the collapsed ones collapsed
+            const collapsedIds = [...targetEl.querySelectorAll(".diff-file")]
+              .filter((f) => f.querySelector(".diff-file-content.collapsed"))
+              .map((f) => f.id);
             targetEl.innerHTML = renderDiff();
+            for (const id of collapsedIds) {
+              const fileEl = document.getElementById(id);
+              fileEl?.querySelector(".diff-file-content")?.classList.add("collapsed");
+              const chevron = fileEl?.querySelector(".collapse-btn svg");
+              if (chevron) chevron.style.transform = "rotate(-90deg)";
+            }
           });
 
           // --- Commit selector ---
