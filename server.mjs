@@ -6,6 +6,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { basename, dirname, join, resolve } from "node:path";
+import { findSymbol } from "./symbols/index.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const MAX_BUFFER = 10 * 1024 * 1024;
@@ -477,6 +478,39 @@ async function main() {
         res.writeHead(404, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ error: "File not found" }));
       }
+      return;
+    }
+
+    // Declaration and usages of an identifier, in the head version of the file
+    if (req.method === "GET" && req.url?.startsWith("/api/symbols?")) {
+      const params = new URLSearchParams(req.url.split("?")[1]);
+      const file = params.get("file");
+      const name = params.get("name");
+      const line = parseInt(params.get("line"), 10);
+      const col = parseInt(params.get("col"), 10);
+      if (!file || !name || name.length > 200) {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "Invalid parameters" }));
+        return;
+      }
+      let source;
+      try {
+        source = readHeadFile(bootstrap, file);
+      } catch {
+        res.writeHead(404, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "File not found" }));
+        return;
+      }
+      const result = findSymbol({
+        file,
+        source,
+        name,
+        line: line > 0 ? line : null,
+        col: col >= 0 ? col : null,
+        lineText: params.get("text"),
+      });
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(result));
       return;
     }
 

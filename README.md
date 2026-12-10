@@ -67,6 +67,7 @@ This opens one tab per range (`main..pr1`, `pr1..pr2`, `pr2..pr3`). Each tab sho
 - File tree with search
 - Collapsible files with "Viewed" tracking
 - Syntax highlighting
+- Click or select an identifier to list its declaration and usages in scope, each one a link to its line (JS/TS today, text search elsewhere)
 - Light and dark themes
 
 ## How it works
@@ -83,5 +84,26 @@ Every review is also written to your temp directory (`os.tmpdir()`), so a trunca
 - In stack mode, the same files per tab (`<repo>-<timestamp>-<NN>-<branch>.*`), plus `<repo>-<timestamp>.md` with everything printed so far
 
 The path of the saved file is printed on stderr. Files are readable only by your user. A failed write prints a warning and never blocks the review.
+
+### Adding a language
+
+The declaration and usages panel is driven by language providers in `symbols/providers/`. Each `*.mjs` file there is loaded at startup, so supporting a new language means adding one file: no change to the server or the UI.
+
+```js
+// symbols/providers/python.mjs
+export default {
+  id: "python",
+  supports: (path) => path.endsWith(".py"),
+  isSymbol: (name) => !KEYWORDS.has(name), // optional
+  // line is 1-based, col 0-based, in the head version of the file.
+  // Return null when unresolved: the UI falls back to text search.
+  findSymbol: (source, { name, line, col }) => ({
+    declaration: { line, col, kind: "def" },
+    usages: [{ line, col }],
+  }),
+};
+```
+
+The contract is documented in `symbols/index.mjs`, and `symbols/providers/javascript.mjs` is the reference implementation. For languages with real grammars, [tree-sitter](https://tree-sitter.github.io/) is a good fit: a grammar plus its `locals.scm` query gives scopes, definitions and references. Files without a provider, and lookups a provider can't resolve, fall back to a whole-word text search, flagged as such in the panel. Run `npm test` after adding a provider.
 
 One file for the server. One file for the UI, plus a small tab shell for stacks. No build step. No dependencies beyond Node.
