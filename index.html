@@ -836,13 +836,23 @@
           );
         }
 
-        function renderExpandBar(fileName, fromOld, toOld, fromNew, toNew, direction) {
-          if (toNew < fromNew) return "";
-          return `<div class="expand-bar bg-diff-hunkBg hover:bg-diff-selectBg text-gh-muted hover:text-gh-text text-xs px-4 py-0.5 border-b border-gh-border cursor-pointer flex items-center gap-2 transition-colors" data-expand-file="${esc(fileName)}" data-expand-from-old="${fromOld}" data-expand-to-old="${toOld}" data-expand-from-new="${fromNew}" data-expand-to-new="${toNew}" data-expand-dir="${direction}">${expandBarLabel(direction)}</div>`;
+        // A gap between hunks. `toNew` is empty for the lines after the last hunk
+        function renderExpandBar(fileName, fromOld, fromNew, toNew, directions) {
+          if (toNew !== "" && toNew < fromNew) return "";
+          return `<div class="expand-bar bg-diff-hunkBg text-gh-muted text-xs px-4 border-b border-gh-border flex items-center gap-4" data-expand-file="${esc(fileName)}" data-expand-from-old="${fromOld}" data-expand-from-new="${fromNew}" data-expand-to-new="${toNew}">${directions.map(expandButton).join("")}</div>`;
         }
 
-        function expandBarLabel(direction) {
-          return `${EXPAND_ICON}<span class="font-mono">Expand ${direction}</span>`;
+        function expandButton(direction) {
+          return `<button type="button" class="flex items-center gap-2 py-0.5 cursor-pointer hover:text-gh-text transition-colors" data-expand="${direction}">${EXPAND_ICON}<span class="font-mono">Expand ${direction}</span></button>`;
+        }
+
+        // Git shows 3 lines of context: fewer after the last change means the file ends there
+        function renderTailBar(file, name, fromOld, fromNew) {
+          if (!canExpand(file, name)) return "";
+          const lines = file.blocks[file.blocks.length - 1].lines;
+          const lastChange = lines.findLastIndex((l) => l.type === "insert" || l.type === "delete");
+          if (lines.length - 1 - lastChange < 3) return "";
+          return renderExpandBar(name, fromOld, fromNew, "", ["down"]);
         }
 
         function hunkHeaderText({ oldStart, oldCount, newStart, newCount, context }) {
@@ -907,69 +917,69 @@
           return data.lines;
         }
 
-        // Reveals the last `count` lines of the gap, right below the hunk header
-        async function expandGap(bar, count = EXPAND_STEP) {
+        // Reveals `count` lines of the gap: "down" continues the hunk above the bar,
+        // "up" grows the hunk below it
+        async function expandGap(bar, direction, count = EXPAND_STEP) {
           if (bar.dataset.loading) return;
           bar.dataset.loading = "1";
-          const { expandFile, expandDir } = bar.dataset;
-          const fromNew = Number(bar.dataset.expandFromNew);
-          const toNew = Number(bar.dataset.expandToNew);
-          const toOld = Number(bar.dataset.expandToOld);
-          const start = Math.max(fromNew, toNew - count + 1);
-          bar.innerHTML = `${EXPAND_ICON}<span class="font-mono">Loading...</span>`;
+          const d = bar.dataset;
+          const file = d.expandFile;
+          const fromOld = Number(d.expandFromOld);
+          const fromNew = Number(d.expandFromNew);
+          const toNew = d.expandToNew === "" ? Infinity : Number(d.expandToNew);
+          const down = direction === "down";
+          const start = down ? fromNew : Math.max(fromNew, toNew - count + 1);
+          const end = down ? Math.min(toNew, fromNew + count - 1) : toNew;
+          const button = bar.querySelector(`[data-expand="${direction}"]`);
+          const label = button.innerHTML;
+          button.innerHTML = `${EXPAND_ICON}<span class="font-mono">Loading...</span>`;
           try {
-            const lines = await fetchContext(expandFile, start, toNew);
-            const header = bar.nextElementSibling;
-            header.after(...contextRows(expandFile, lines, start - (toNew - toOld), start));
-            const added = toNew - start + 1;
-            growHunkHeader(header, added, 0);
-            if (start > fromNew) {
-              bar.dataset.expandToNew = start - 1;
-              bar.dataset.expandToOld = toOld - added;
-              bar.innerHTML = expandBarLabel(expandDir);
+            const lines = await fetchContext(file, start, Math.min(end, 1e9));
+            const rows = contextRows(file, lines, start - (fromNew - fromOld), start);
+            const header = toNew === Infinity ? null : bar.nextElementSibling;
+            const prev = previousHunkHeader(bar);
+            if (down) {
+              bar.before(...rows);
+              growHunkHeader(prev, 0, lines.length);
+              d.expandFromOld = fromOld + lines.length;
+              d.expandFromNew = fromNew + lines.length;
             } else {
-              // Gap closed: this hunk now continues the previous one
-              const prev = previousHunkHeader(bar);
+              header.after(...rows);
+              growHunkHeader(header, lines.length, 0);
+              d.expandToNew = start - 1;
+            }
+            button.innerHTML = label;
+            if (!header) {
+              // A short answer means the end of the file
+              if (lines.length < end - start + 1) bar.remove();
+            } else if (Number(d.expandFromNew) > Number(d.expandToNew)) {
+              // Gap closed: the hunk below now continues the one above
               if (prev) {
                 growHunkHeader(prev, 0, Number(header.dataset.newCount));
                 header.remove();
               }
               bar.remove();
-              return;
             }
           } catch {
-            bar.innerHTML = `${EXPAND_ICON}<span class="font-mono text-gh-delFg">Failed to load</span>`;
+            button.innerHTML = `${EXPAND_ICON}<span class="font-mono text-gh-delFg">Failed to load</span>`;
           }
           delete bar.dataset.loading;
         }
 
         async function expandAll(button) {
           const fileEl = button.closest(".diff-file");
-          const body = fileEl?.querySelector(".diff-content-inner");
-          if (!body) return;
+          if (!fileEl) return;
           button.disabled = true;
           fileEl.querySelector(".diff-file-content").classList.remove("collapsed");
           const chevron = fileEl.querySelector(".collapse-btn svg");
           if (chevron) chevron.style.transform = "";
           // One at a time: closing a gap edits the neighbouring headers
-          for (const bar of [...body.querySelectorAll(".expand-bar")]) await expandGap(bar, Infinity);
-          if (body.querySelector(".expand-bar")) {
-            button.disabled = false;
-            return;
+          for (const bar of [...fileEl.querySelectorAll(".expand-bar")]) {
+            const direction = bar.dataset.expandToNew === "" ? "down" : "up";
+            await expandGap(bar, direction, Infinity);
           }
-          const headers = body.querySelectorAll(".hunk-header");
-          const last = headers[headers.length - 1];
-          const d = last.dataset;
-          const oldStart = Number(d.oldStart) + Number(d.oldCount);
-          const newStart = Number(d.newStart) + Number(d.newCount);
-          try {
-            const lines = await fetchContext(button.dataset.expandAll, newStart, 1e9);
-            body.append(...contextRows(button.dataset.expandAll, lines, oldStart, newStart));
-            growHunkHeader(last, 0, lines.length);
-            button.remove();
-          } catch {
-            button.disabled = false;
-          }
+          if (fileEl.querySelector(".expand-bar")) button.disabled = false;
+          else button.remove();
         }
 
         function renderSplitDiff() {
@@ -996,10 +1006,9 @@
                 html += renderExpandBar(
                   name,
                   prevOldEnd + 1,
-                  hunk.oldStart - 1,
                   prevNewEnd + 1,
                   hunk.newStart - 1,
-                  "up",
+                  bi === 0 ? ["up"] : ["down", "up"],
                 );
               }
               html += renderHunkHeader(block);
@@ -1029,6 +1038,7 @@
                 prevNewEnd = hunk.newStart + hunk.newCount - 1;
               }
             }
+            html += renderTailBar(file, name, prevOldEnd + 1, prevNewEnd + 1);
             html += `</div></div>`;
             html += `</div>`;
           }
@@ -1059,10 +1069,9 @@
                 html += renderExpandBar(
                   name,
                   prevOldEnd + 1,
-                  hunk.oldStart - 1,
                   prevNewEnd + 1,
                   hunk.newStart - 1,
-                  "up",
+                  bi === 0 ? ["up"] : ["down", "up"],
                 );
               }
               html += renderHunkHeader(block);
@@ -1090,6 +1099,7 @@
                 prevNewEnd = hunk.newStart + hunk.newCount - 1;
               }
             }
+            html += renderTailBar(file, name, prevOldEnd + 1, prevNewEnd + 1);
             html += `</div></div>`;
             html += `</div>`;
           }
@@ -1724,9 +1734,9 @@
           }
 
           targetEl.addEventListener("click", async (e) => {
-            const expandBar = e.target.closest(".expand-bar");
-            if (expandBar) {
-              await expandGap(expandBar);
+            const expandBtn = e.target.closest("[data-expand]");
+            if (expandBtn) {
+              await expandGap(expandBtn.closest(".expand-bar"), expandBtn.dataset.expand);
               return;
             }
 
