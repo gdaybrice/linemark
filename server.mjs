@@ -251,7 +251,12 @@ async function main() {
     process.exit(0);
   }
 
-  const htmlTemplate = readFileSync(join(__dirname, "index.html"), "utf8");
+  // Replacer functions: `$` in the script must not be read as a replacement pattern
+  const intraline = readFileSync(join(__dirname, "intraline.js"), "utf8");
+  const htmlTemplate = readFileSync(join(__dirname, "index.html"), "utf8").replace(
+    "<!--__INTRALINE__-->",
+    () => `<script>${intraline}</script>`,
+  );
   const bootstrapJson = JSON.stringify(bootstrap);
   const b64 = Buffer.from(bootstrapJson).toString("base64");
   const cachedHtml = htmlTemplate.replace(

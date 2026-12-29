@@ -10,6 +10,7 @@
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect fill='%23888' x='12' y='6' width='14' height='3' rx='1'/%3E%3Crect fill='%23d4736e' x='6' y='12' width='3' height='3' rx='1'/%3E%3Crect fill='%23d4736e' opacity='0.3' x='12' y='12' width='14' height='3' rx='1'/%3E%3Crect fill='%234a9e6a' x='6' y='18' width='3' height='3' rx='1'/%3E%3Crect fill='%234a9e6a' opacity='0.3' x='12' y='18' width='14' height='3' rx='1'/%3E%3Crect fill='%23888' x='12' y='24' width='10' height='3' rx='1'/%3E%3C/svg%3E"
     />
     <!--__DIFF_DATA__-->
+    <!--__INTRALINE__-->
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -223,6 +224,14 @@
         border-bottom: none;
       }
       /* Custom checkbox */
+      .word-del {
+        background: var(--color-del-word);
+        border-radius: 2px;
+      }
+      .word-ins {
+        background: var(--color-ins-word);
+        border-radius: 2px;
+      }
       .viewed-checkbox {
         -webkit-appearance: none;
         appearance: none;
@@ -686,11 +695,31 @@
 
         let currentFileLang = null;
 
-        function renderCode(content, type) {
+        // Changed words of each line of a hunk, for deleted and added lines that pair up
+        function wordRanges(pairs) {
+          const ranges = new Map();
+          for (const { left, right, type } of pairs) {
+            if (type !== "change" || !left || !right) continue;
+            const diff = window.intraline?.diffWords(
+              left.content.substring(1),
+              right.content.substring(1),
+            );
+            if (!diff) continue;
+            ranges.set(left, diff.before);
+            ranges.set(right, diff.after);
+          }
+          return ranges;
+        }
+
+        function renderCode(content, type, ranges) {
           if (!content) return "";
           const prefix = content[0];
           const code = content.substring(1);
-          const highlighted = highlightCode(code, currentFileLang);
+          let highlighted = highlightCode(code, currentFileLang);
+          if (ranges?.length) {
+            const className = type === "delete" ? "word-del" : "word-ins";
+            highlighted = window.intraline.markRanges(highlighted, ranges, className);
+          }
           const prefixSpan =
             type === "delete"
               ? '<span class="select-none text-gh-delFgMuted">-</span>'
@@ -864,6 +893,7 @@
               }
               html += renderHunkHeader(block);
               const pairs = pairLines(block.lines);
+              const words = wordRanges(pairs);
 
               for (const pair of pairs) {
                 const leftNum = pair.left?.oldNumber ?? "";
@@ -876,11 +906,11 @@
                 html += `<div class="diff-row flex border-b border-gh-borderSubtle" data-file="${esc(name)}" data-left="${leftNum}" data-right="${rightNum}">`;
                 html += `<div class="diff-side flex flex-1 min-w-0 border-r border-gh-border" data-side-type="left">`;
                 html += `<div class="diff-linenum ${lc.num} ${leftNum === "" ? "empty" : ""} ${LINENUM_CLASSES}" data-side="left" data-line="${leftNum}">${leftNum}</div>`;
-                html += `<div class="${lc.content} ${CODE_CLASSES}">${pair.left ? renderCode(pair.left.content, pair.left.type) : ""}</div>`;
+                html += `<div class="${lc.content} ${CODE_CLASSES}">${pair.left ? renderCode(pair.left.content, pair.left.type, words.get(pair.left)) : ""}</div>`;
                 html += `</div>`;
                 html += `<div class="diff-side flex flex-1 min-w-0" data-side-type="right">`;
                 html += `<div class="diff-linenum ${rc.num} ${rightNum === "" ? "empty" : ""} ${LINENUM_CLASSES}" data-side="right" data-line="${rightNum}">${rightNum}</div>`;
-                html += `<div class="${rc.content} ${CODE_CLASSES}">${pair.right ? renderCode(pair.right.content, pair.right.type) : ""}</div>`;
+                html += `<div class="${rc.content} ${CODE_CLASSES}">${pair.right ? renderCode(pair.right.content, pair.right.type, words.get(pair.right)) : ""}</div>`;
                 html += `</div>`;
                 html += `</div>`;
               }
@@ -926,6 +956,7 @@
                 );
               }
               html += renderHunkHeader(block);
+              const words = wordRanges(pairLines(block.lines));
 
               for (const line of block.lines) {
                 const oldNum = line.oldNumber ?? "";
@@ -942,7 +973,7 @@
                 html += `<div class="diff-row flex border-b border-gh-borderSubtle ${rowBg}" data-file="${esc(name)}" data-left="${oldNum}" data-right="${newNum}">`;
                 html += `<div class="diff-linenum ${numBg} ${oldNum === "" ? "empty" : ""} ${LINENUM_CLASSES}" data-side="left" data-line="${oldNum}">${oldNum}</div>`;
                 html += `<div class="diff-linenum ${numBg} ${newNum === "" ? "empty" : ""} ${LINENUM_CLASSES}" data-side="right" data-line="${newNum}">${newNum}</div>`;
-                html += `<div class="${CODE_CLASSES}">${renderCode(line.content, line.type)}</div>`;
+                html += `<div class="${CODE_CLASSES}">${renderCode(line.content, line.type, words.get(line))}</div>`;
                 html += `</div>`;
               }
               if (hunk) {

@@ -6,6 +6,9 @@
   "bin": {
     "linemark": "./server.mjs"
   },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs"
+  },
   "engines": {
     "node": ">=18"
   },
