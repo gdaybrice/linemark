@@ -305,7 +305,7 @@ async function main() {
       }
       try {
         const content = readFileSync(filePath, "utf8");
-        const allLines = content.split("\n");
+        const allLines = content.replace(/\n$/, "").split("\n");
         const lines = allLines.slice(start - 1, end);
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ lines, start, end: Math.min(end, allLines.length) }));

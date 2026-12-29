@@ -801,6 +801,7 @@
           ${stat?.dels ? `<span class="text-gh-delFg font-medium">-${stat.dels}</span>` : ""}
         </span>
         ${stat ? buildStatBar(stat.adds, stat.dels) : ""}
+        ${canExpand(file, name) ? `<button type="button" class="text-[11px] text-gh-muted hover:text-gh-text cursor-pointer whitespace-nowrap" data-expand-all="${esc(name)}">Expand all</button>` : ""}
         <label class="flex items-center gap-1.5 text-[11px] text-gh-muted cursor-pointer select-none whitespace-nowrap">
           <input type="checkbox" class="viewed-checkbox" data-viewed="${esc(name)}" ${viewedFiles.has(name) ? "checked" : ""} />
           Viewed
@@ -823,13 +824,152 @@
         const EXPAND_ICON =
           '<svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/></svg>';
 
+        const EXPAND_STEP = 10;
+
+        function canExpand(file, name) {
+          return (
+            !file.isNew &&
+            !file.isDeleted &&
+            !file.isBinary &&
+            !isImageFile(name) &&
+            file.blocks.length > 0
+          );
+        }
+
         function renderExpandBar(fileName, fromOld, toOld, fromNew, toNew, direction) {
-          if (toOld <= fromOld && toNew <= fromNew) return "";
-          return `<div class="expand-bar bg-diff-hunkBg hover:bg-diff-selectBg text-gh-muted hover:text-gh-text text-xs px-4 py-0.5 border-b border-gh-border cursor-pointer flex items-center gap-2 transition-colors" data-expand-file="${esc(fileName)}" data-expand-from-old="${fromOld}" data-expand-to-old="${toOld}" data-expand-from-new="${fromNew}" data-expand-to-new="${toNew}" data-expand-dir="${direction}">${EXPAND_ICON}<span class="font-mono">Expand ${direction}</span></div>`;
+          if (toNew < fromNew) return "";
+          return `<div class="expand-bar bg-diff-hunkBg hover:bg-diff-selectBg text-gh-muted hover:text-gh-text text-xs px-4 py-0.5 border-b border-gh-border cursor-pointer flex items-center gap-2 transition-colors" data-expand-file="${esc(fileName)}" data-expand-from-old="${fromOld}" data-expand-to-old="${toOld}" data-expand-from-new="${fromNew}" data-expand-to-new="${toNew}" data-expand-dir="${direction}">${expandBarLabel(direction)}</div>`;
+        }
+
+        function expandBarLabel(direction) {
+          return `${EXPAND_ICON}<span class="font-mono">Expand ${direction}</span>`;
+        }
+
+        function hunkHeaderText({ oldStart, oldCount, newStart, newCount, context }) {
+          return `@@ -${oldStart},${oldCount} +${newStart},${newCount} @@${context}`;
         }
 
         function renderHunkHeader(block) {
-          return `<div class="bg-diff-hunkBg text-gh-muted font-mono text-xs px-4 py-1 border-b border-gh-border">${esc(block.header)}</div>`;
+          const hunk = parseHunkHeader(block.header);
+          const data = hunk
+            ? `data-old-start="${hunk.oldStart}" data-old-count="${hunk.oldCount}" data-new-start="${hunk.newStart}" data-new-count="${hunk.newCount}" data-context="${esc(block.header.replace(/^@@[^@]*@@/, ""))}"`
+            : "";
+          return `<div class="hunk-header bg-diff-hunkBg text-gh-muted font-mono text-xs px-4 py-1 border-b border-gh-border" ${data}>${esc(block.header)}</div>`;
+        }
+
+        // Grows a hunk header by `up` lines above it and `down` lines below it
+        function growHunkHeader(headerEl, up, down) {
+          const d = headerEl.dataset;
+          d.oldStart = d.oldStart - up;
+          d.newStart = d.newStart - up;
+          d.oldCount = +d.oldCount + up + down;
+          d.newCount = +d.newCount + up + down;
+          headerEl.textContent = hunkHeaderText(d);
+        }
+
+        function previousHunkHeader(el) {
+          let prev = el.previousElementSibling;
+          while (prev && !prev.classList.contains("hunk-header")) prev = prev.previousElementSibling;
+          return prev;
+        }
+
+        function contextRows(fileName, lines, oldStart, newStart) {
+          const lang = langFromFile(fileName);
+          const file = esc(fileName);
+          let html = "";
+          for (let i = 0; i < lines.length; i++) {
+            const oldNum = oldStart + i;
+            const newNum = newStart + i;
+            const content = `<span class="select-none text-gh-muted"> </span>${highlightCode(lines[i], lang)}`;
+            const num = (side, n) =>
+              `<div class="diff-linenum bg-gh-surface ${LINENUM_CLASSES}" data-side="${side}" data-line="${n}">${n}</div>`;
+            const code = `<div class="${CODE_CLASSES}">${content}</div>`;
+            html += `<div class="diff-row flex border-b border-gh-borderSubtle" data-file="${file}" data-left="${oldNum}" data-right="${newNum}">`;
+            if (viewMode === "split") {
+              html += `<div class="diff-side flex flex-1 min-w-0 border-r border-gh-border" data-side-type="left">${num("left", oldNum)}${code}</div>`;
+              html += `<div class="diff-side flex flex-1 min-w-0" data-side-type="right">${num("right", newNum)}${code}</div>`;
+            } else {
+              html += num("left", oldNum) + num("right", newNum) + code;
+            }
+            html += `</div>`;
+          }
+          const container = document.createElement("div");
+          container.innerHTML = html;
+          return [...container.children];
+        }
+
+        async function fetchContext(fileName, start, end) {
+          const res = await fetch(
+            `/api/context?file=${encodeURIComponent(fileName)}&start=${start}&end=${end}`,
+          );
+          const data = await res.json();
+          if (!data.lines) throw new Error(data.error);
+          return data.lines;
+        }
+
+        // Reveals the last `count` lines of the gap, right below the hunk header
+        async function expandGap(bar, count = EXPAND_STEP) {
+          if (bar.dataset.loading) return;
+          bar.dataset.loading = "1";
+          const { expandFile, expandDir } = bar.dataset;
+          const fromNew = Number(bar.dataset.expandFromNew);
+          const toNew = Number(bar.dataset.expandToNew);
+          const toOld = Number(bar.dataset.expandToOld);
+          const start = Math.max(fromNew, toNew - count + 1);
+          bar.innerHTML = `${EXPAND_ICON}<span class="font-mono">Loading...</span>`;
+          try {
+            const lines = await fetchContext(expandFile, start, toNew);
+            const header = bar.nextElementSibling;
+            header.after(...contextRows(expandFile, lines, start - (toNew - toOld), start));
+            const added = toNew - start + 1;
+            growHunkHeader(header, added, 0);
+            if (start > fromNew) {
+              bar.dataset.expandToNew = start - 1;
+              bar.dataset.expandToOld = toOld - added;
+              bar.innerHTML = expandBarLabel(expandDir);
+            } else {
+              // Gap closed: this hunk now continues the previous one
+              const prev = previousHunkHeader(bar);
+              if (prev) {
+                growHunkHeader(prev, 0, Number(header.dataset.newCount));
+                header.remove();
+              }
+              bar.remove();
+              return;
+            }
+          } catch {
+            bar.innerHTML = `${EXPAND_ICON}<span class="font-mono text-gh-delFg">Failed to load</span>`;
+          }
+          delete bar.dataset.loading;
+        }
+
+        async function expandAll(button) {
+          const fileEl = button.closest(".diff-file");
+          const body = fileEl?.querySelector(".diff-content-inner");
+          if (!body) return;
+          button.disabled = true;
+          fileEl.querySelector(".diff-file-content").classList.remove("collapsed");
+          const chevron = fileEl.querySelector(".collapse-btn svg");
+          if (chevron) chevron.style.transform = "";
+          // One at a time: closing a gap edits the neighbouring headers
+          for (const bar of [...body.querySelectorAll(".expand-bar")]) await expandGap(bar, Infinity);
+          if (body.querySelector(".expand-bar")) {
+            button.disabled = false;
+            return;
+          }
+          const headers = body.querySelectorAll(".hunk-header");
+          const last = headers[headers.length - 1];
+          const d = last.dataset;
+          const oldStart = Number(d.oldStart) + Number(d.oldCount);
+          const newStart = Number(d.newStart) + Number(d.newCount);
+          try {
+            const lines = await fetchContext(button.dataset.expandAll, newStart, 1e9);
+            body.append(...contextRows(button.dataset.expandAll, lines, oldStart, newStart));
+            growHunkHeader(last, 0, lines.length);
+            button.remove();
+          } catch {
+            button.disabled = false;
+          }
         }
 
         function renderSplitDiff() {
@@ -1586,49 +1726,13 @@
           targetEl.addEventListener("click", async (e) => {
             const expandBar = e.target.closest(".expand-bar");
             if (expandBar) {
-              const { expandFile, expandFromOld, expandToOld, expandFromNew, expandToNew } =
-                expandBar.dataset;
-              const fromNew = parseInt(expandFromNew, 10);
-              const toNew = parseInt(expandToNew, 10);
-              if (isNaN(fromNew) || isNaN(toNew) || toNew < fromNew) return;
-              expandBar.innerHTML = `${EXPAND_ICON}<span class="font-mono">Loading...</span>`;
-              try {
-                const res = await fetch(
-                  `/api/context?file=${encodeURIComponent(expandFile)}&start=${fromNew}&end=${toNew}`,
-                );
-                const data = await res.json();
-                if (!data.lines) return;
-                const lang = langFromFile(expandFile);
-                let rowsHtml = "";
-                for (let i = 0; i < data.lines.length; i++) {
-                  const oldNum = parseInt(expandFromOld, 10) + i;
-                  const newNum = fromNew + i;
-                  const code = data.lines[i];
-                  const highlighted = highlightCode(code, lang);
-                  const content = `<span class="select-none text-gh-muted"> </span>${highlighted}`;
-                  if (viewMode === "split") {
-                    rowsHtml += `<div class="diff-row flex border-b border-gh-borderSubtle" data-file="${esc(expandFile)}" data-left="${oldNum}" data-right="${newNum}">`;
-                    rowsHtml += `<div class="diff-side flex flex-1 min-w-0 border-r border-gh-border" data-side-type="left">`;
-                    rowsHtml += `<div class="diff-linenum bg-gh-surface ${LINENUM_CLASSES}" data-side="left" data-line="${oldNum}">${oldNum}</div>`;
-                    rowsHtml += `<div class="${CODE_CLASSES}">${content}</div>`;
-                    rowsHtml += `</div>`;
-                    rowsHtml += `<div class="diff-side flex flex-1 min-w-0" data-side-type="right">`;
-                    rowsHtml += `<div class="diff-linenum bg-gh-surface ${LINENUM_CLASSES}" data-side="right" data-line="${newNum}">${newNum}</div>`;
-                    rowsHtml += `<div class="${CODE_CLASSES}">${content}</div>`;
-                    rowsHtml += `</div></div>`;
-                  } else {
-                    rowsHtml += `<div class="diff-row flex border-b border-gh-borderSubtle" data-file="${esc(expandFile)}" data-left="${oldNum}" data-right="${newNum}">`;
-                    rowsHtml += `<div class="diff-linenum bg-gh-surface ${LINENUM_CLASSES}" data-side="left" data-line="${oldNum}">${oldNum}</div>`;
-                    rowsHtml += `<div class="diff-linenum bg-gh-surface ${LINENUM_CLASSES}" data-side="right" data-line="${newNum}">${newNum}</div>`;
-                    rowsHtml += `<div class="${CODE_CLASSES}">${content}</div></div>`;
-                  }
-                }
-                const container = document.createElement("div");
-                container.innerHTML = rowsHtml;
-                expandBar.replaceWith(...container.children);
-              } catch {
-                expandBar.innerHTML = `${EXPAND_ICON}<span class="font-mono text-gh-delFg">Failed to load</span>`;
-              }
+              await expandGap(expandBar);
+              return;
+            }
+
+            const expandAllBtn = e.target.closest("[data-expand-all]");
+            if (expandAllBtn) {
+              await expandAll(expandAllBtn);
               return;
             }
 
